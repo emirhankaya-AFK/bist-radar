@@ -1,17 +1,23 @@
 name: Render Keep Alive Cron
 
+permissions:
+  contents: read
+
 on:
   schedule:
-    # Run every 1 minute from 06:45 to 15:30 UTC (09:45 to 18:30 Turkey Time, UTC+3) on weekdays (Mon-Fri)
-    - cron: '* 6-15 * * 1-5'
+    # Run every 10 minutes from 06:00 to 15:50 UTC (09:00 to 18:50 TRT) on weekdays (Mon-Fri)
+    - cron: '*/10 6-15 * * 1-5'
   workflow_dispatch:
 
 jobs:
   ping:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Ping Render Web Application
         run: |
           echo "Pinging Render server at $(date)..."
-          curl -s -f --max-time 30 https://chartist-fibo-scalp-pro.onrender.com/api/notifications > /dev/null || echo "Ping failed or timed out"
+          curl -s -f --max-time 30 https://chartist-fibo-scalp-pro.onrender.com/api/health > /dev/null \
+            || curl -s -f --max-time 30 https://chartist-fibo-scalp-pro.onrender.com/api/notifications > /dev/null \
+            || echo "Ping failed or timed out"
           echo "Ping completed successfully."
