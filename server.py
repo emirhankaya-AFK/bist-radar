@@ -1,12 +1,22 @@
 from __future__ import annotations
 
-from flask import Flask, jsonify, send_from_directory, Response, request
+from flask import Flask, jsonify, send_from_directory, Response, request, session
 from datetime import datetime
 from functools import lru_cache
 import os
 import threading
 import time
 
+from hub_engine import (
+    add_calendar_event,
+    add_watchlist_symbol,
+    delete_calendar_event,
+    get_hub_snapshot,
+    load_state as load_hub_state,
+    remove_watchlist_symbol,
+    save_state as save_hub_state,
+    verify_password,
+)
 from market_scanner import (
     scan_market,
     intraday_commodity_snapshots,
@@ -23,6 +33,9 @@ from demo_core import init_db, portfolio as demo_portfolio, open_trade as demo_o
 
 
 app = Flask(__name__, static_folder=None)
+app.secret_key = os.getenv("BIST_RADAR_SECRET_KEY") or os.urandom(32)
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 init_db()
 _commodity_group_cache_lock = threading.Lock()
 _commodity_group_cache = {"createdAt": 0.0, "payload": None}
@@ -72,6 +85,13 @@ def _cached_backtest(ticker: str):
 
 @app.get("/")
 def index():
+    response = send_from_directory(".", "hub.html")
+    response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
+@app.get("/legacy")
+def legacy_index():
     response = send_from_directory(".", "index.html")
     response.headers["Cache-Control"] = "no-cache"
     return response
@@ -401,6 +421,121 @@ def api_auto_portfolio_reset():
         return jsonify({"status": "ok", "portfolio": reset_portfolio()})
     except Exception as exc:
         return jsonify({"status": "error", "message": str(exc)}), 503
+
+
+def _require_hub_auth():
+    if not session.get("hub_authenticated"):
+        return jsonify({"status": "unauthorized", "message": "Giriş gerekli"}), 401
+    return None
+
+
+@app.get("/api/auth/status")
+def api_auth_status():
+    return jsonify({"authenticated": bool(session.get("hub_authenticated"))})
+
+
+@app.post("/api/auth/login")
+def api_auth_login():
+    payload = request.get_json(silent=True) or {}
+    password = str(payload.get("password") or "")
+    if not verify_password(password):
+        return jsonify({"status": "error", "message": "Şifre hatalı"}), 401
+    session["hub_authenticated"] = True
+    return jsonify({"status": "ok", "authenticated": True})
+
+
+@app.post("/api/auth/logout")
+def api_auth_logout():
+    session.pop("hub_authenticated", None)
+    return jsonify({"status": "ok", "authenticated": False})
+
+
+@app.get("/api/hub/snapshot")
+def api_hub_snapshot():
+    denied = _require_hub_auth()
+    if denied:
+        return denied
+    return jsonify(get_hub_snapshot(force_refresh=False))
+
+
+@app.post("/api/hub/refresh")
+def api_hub_refresh():
+    denied = _require_hub_auth()
+    if denied:
+        return denied
+    return jsonify(get_hub_snapshot(force_refresh=True))
+
+
+@app.post("/api/hub/watchlist")
+def api_hub_watchlist_add():
+    denied = _require_hub_auth()
+    if denied:
+        return denied
+    payload = request.get_json(silent=True) or {}
+    try:
+        res = add_watchlist_symbol(str(payload.get("market") or ""), str(payload.get("symbol") or ""))
+        return jsonify({"status": "ok", **res})
+    except ValueError as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 400
+
+
+@app.delete("/api/hub/watchlist")
+def api_hub_watchlist_remove():
+    denied = _require_hub_auth()
+    if denied:
+        return denied
+    payload = request.get_json(silent=True) or {}
+    try:
+        res = remove_watchlist_symbol(str(payload.get("market") or ""), str(payload.get("symbol") or ""))
+        return jsonify({"status": "ok", **res})
+    except ValueError as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 400
+
+
+@app.post("/api/hub/calendar")
+def api_hub_calendar_add():
+    denied = _require_hub_auth()
+    if denied:
+        return denied
+    payload = request.get_json(silent=True) or {}
+    try:
+        event = add_calendar_event(
+            date_str=str(payload.get("date") or ""),
+            symbol=str(payload.get("symbol") or ""),
+            market=str(payload.get("market") or "general"),
+            title=str(payload.get("title") or ""),
+            importance=str(payload.get("importance") or "medium"),
+        )
+        return jsonify({"status": "ok", "event": event})
+    except ValueError as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 400
+
+
+@app.delete("/api/hub/calendar/<event_id>")
+def api_hub_calendar_delete(event_id: str):
+    denied = _require_hub_auth()
+    if denied:
+        return denied
+    removed = delete_calendar_event(event_id)
+    return jsonify({"status": "ok", "removed": removed})
+
+
+@app.post("/api/hub/threshold")
+def api_hub_threshold():
+    denied = _require_hub_auth()
+    if denied:
+        return denied
+    payload = request.get_json(silent=True) or {}
+    try:
+        val = float(payload.get("alert_threshold_pct", 3.0))
+        if not (0.1 <= val <= 50.0):
+            raise ValueError("Eşik %0.1 ile %50 arasında olmalı")
+        state = load_hub_state()
+        state["alert_threshold_pct"] = round(val, 2)
+        save_hub_state(state)
+        return jsonify({"status": "ok", "alert_threshold_pct": state["alert_threshold_pct"]})
+    except (TypeError, ValueError) as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 400
 
 
 _threads_started = False
