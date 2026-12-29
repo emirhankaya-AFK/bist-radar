@@ -16,8 +16,10 @@ jobs:
     steps:
       - name: Ping Render Web Application
         run: |
-          echo "Pinging Render server at $(date)..."
-          curl -s -f --max-time 30 https://chartist-fibo-scalp-pro.onrender.com/api/health > /dev/null \
-            || curl -s -f --max-time 30 https://chartist-fibo-scalp-pro.onrender.com/api/notifications > /dev/null \
-            || echo "Ping failed or timed out"
-          echo "Ping completed successfully."
+          set -euo pipefail
+          curl --silent --show-error --fail --max-time 75 --retry 1 --retry-delay 5 \
+            https://chartist-fibo-scalp-pro.onrender.com/api/health |
+            python3 -c 'import json, sys
+          if json.load(sys.stdin).get("status") != "ok":
+              sys.exit("Render health check failed")'
+          echo "Render health check passed."
