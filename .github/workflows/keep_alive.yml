@@ -17,9 +17,15 @@ jobs:
       - name: Ping Render Web Application
         run: |
           set -euo pipefail
-          curl --silent --show-error --fail --max-time 75 --retry 1 --retry-delay 5 \
-            https://chartist-fibo-scalp-pro.onrender.com/api/health |
-            python3 -c 'import json, sys
+          # A sleeping Render instance can need over a minute to serve JSON.
+          # Keep retries plus the final request within the five-minute job limit.
+          body="$(mktemp)"
+          trap 'rm -f "$body"' EXIT
+          curl --silent --show-error --fail --connect-timeout 10 --max-time 95 \
+            --retry 5 --retry-delay 20 --retry-max-time 155 --retry-connrefused \
+            --output "$body" \
+            https://chartist-fibo-scalp-pro.onrender.com/api/health
+          python3 -c 'import json, sys
           if json.load(sys.stdin).get("status") != "ok":
-              sys.exit("Render health check failed")'
+              sys.exit("Render health check failed")' < "$body"
           echo "Render health check passed."
